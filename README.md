@@ -36,11 +36,11 @@ kernel:
 | External-memory, disk-spilling sample-sort            | `build_ext_mem`                      |
 | Any of the three above, restricted to a subset        | `*_for_positions`                    |
 
-All four paths share the same SIMD LCP fast path (AVX-512BW hybrid →
-AVX2 → NEON → scalar), selected once per build entry via
-`LcpDispatch::detect()` and threaded into the inner loop as a function
-pointer — no per-call feature-detect overhead. The same byte-level
-SIMD function backs **every symbol width** via a byte-view dispatch in
+All four paths select the SIMD LCP routine outside the comparison loop
+(AVX-512BW hybrid → AVX2 → NEON → scalar). On AVX-512BW CPUs, external
+phase 1 uses masked loads for short tails, even with memoization off.
+The same byte-level SIMD function backs **every symbol width** via a
+byte-view dispatch in
 `LcpDispatch::lcp<S: Symbol>`: a single AVX-512 byte-compare followed
 by `byte_lcp / size_of::<S>()` recovers the symbol-LCP for `u16`,
 `u32`, `[u8; 3]`, `u64`, and any other `Symbol`. Measured on a Zen 5
@@ -98,20 +98,24 @@ the possible text-sized ranked copy explicit and declines it when the budget
 is insufficient.
 
 Inputs with many repeated long contexts can opt into bounded geometric LCP
-memoization during the final partition merges:
+memoization. Set `phase1_memoization(true)` to extend it to external phase 1.
+Each task-local sort shares one table across its final merges, including
+across packed groups. Phase 4 uses a separate table per partition.
 
 ```rust
-use caps_sa::{LcpMemoizationPolicy, PackedPrefixSeedPolicy};
+use caps_sa::{ExtMemOpts, LcpMemoizationPolicy};
 
 let opts = ExtMemOpts::default()
-    .packed_prefix_seed(PackedPrefixSeedPolicy::DenseAlphabetOnly)
     .lcp_memoization(LcpMemoizationPolicy::geometric());
+
+// Optional on the development branch. Unavailable in 0.7.0.
+// let opts = opts.phase1_memoization(true);
 ```
 
-The two policies act on different phases and compose on the ruSTAR workload:
-the current 32-core GRCh38 + GENCODE v50 A/B measured 171.205 seconds with
-memoization alone and 134.618 seconds with both enabled (21.4% faster), with
-identical output.
+Before phase 1 supported memoization, the 32-core ruSTAR comparison on
+GRCh38 + GENCODE v50 measured 171.205 seconds with phase 4 memoization
+alone and 134.618 seconds with packed-prefix seeding added (21.4% faster).
+Both configurations produced matching position counts and ordered hashes.
 
 The direct path remains the default: memoization pays only when the workload
 contains enough repeated long contexts. See the

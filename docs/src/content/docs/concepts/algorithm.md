@@ -9,7 +9,14 @@ caps-sa is a Rust port of **CaPS-SA** (Khan et al., WABI 2023). This page sketch
 
 The in-memory kernel is a **parallel merge-sort** over suffix positions. The trick is in the two-way merge: an **LCP array** travels alongside each sorted run, recording the longest common prefix between each suffix and its predecessor in that run.
 
-When merging two runs, the carried LCPs let the merge decide the order of the two front candidates in **`O(1)` in two of three cases**, falling back to a symbol-by-symbol scan only when the carried LCP exactly equals the current boundary. This is what avoids the `O(n²)` blow-up of a naive suffix comparison sort on repetitive text. The three-case analysis lives in `src/sample_sort.rs::merge`.
+When the carried LCPs differ, the merge can choose the next suffix in
+constant time. When they match, it may need to scan more symbols.
+See `merge` in `src/sample_sort.rs`.
+
+Long repeats can still require quadratic work. For a text of `n` identical
+bytes, with `n ≥ 2` a power of two, the first round of ordinary merge sort
+compares adjacent suffixes. Without a comparison cap, the matching lengths
+are `n - 1, n - 3, …, 1`. They sum to `n² / 4` in that round alone.
 
 When a fallback scan *is* needed, it runs through the **SIMD LCP fast path** (see below).
 
@@ -35,7 +42,7 @@ The pooled bucket path uses positioned reads/writes (`pread`/`pwrite` on Unix, `
 
 ## Geometric LCP memoization
 
-The external-memory phase-4 merge can optionally remember exact long-LCP
+Task-local external phase-1 sorts and phase-4 merges can remember exact long-LCP
 intervals. A comparison between positions `a < b` lies on diagonal `b - a`.
 Once a comparison proves that an interval on that diagonal matches and then
 ends at a real mismatch, a later comparison starting inside the interval can
@@ -45,18 +52,19 @@ The implementation keeps this optimization out of ordinary short comparisons:
 
 1. compare 256 symbols normally before consulting a table;
 2. admit only exact LCPs of at least 1,024 symbols;
-3. activate lookup only after a partition has learned 64 entries; and
-4. cap each partition-local table at 4,096 entries.
+3. reuse intervals immediately in phase 1 and after 64 entries in phase 4;
+4. cap each table at 4,096 entries.
 
-Tables belong to individual partition cascades, so there is no cross-thread
-write contention and their lifetime is naturally bounded. The policy is off by
-default because its value depends on the input's repeated-context structure.
+Each eligible subarray shares one table across its final merges, including
+those of separate packed groups. Phase 4 gives each partition its own
+table. Each task or partition owns its writes and releases its table when
+it finishes. The policy is off by default because its value depends on the input's repeated-context structure.
 See [Geometric LCP memoization](/caps-sa/concepts/geometric-memoization/) for
 the API, evidence, and selection guidance.
 
 ## The SIMD LCP kernel
 
-Every path shares one LCP routine, selected once per build via `LcpDispatch::detect()` and threaded into the inner loop as a function pointer — no per-call feature detection. The dispatch ladder is **AVX-512BW hybrid → AVX2 → NEON → scalar**.
+The sorter selects an LCP function pointer outside the comparison loop. On AVX-512BW CPUs, external phase 1 uses masked loads for the remaining bytes during sorting and pivot searches. Presampling and phase 4 keep the original tail routine. The dispatch ladder is **AVX-512BW hybrid → AVX2 → NEON → scalar**.
 
 A single byte-level SIMD compare backs **every symbol width**: an AVX-512 byte-compare followed by `byte_lcp / size_of::<S>()` recovers the symbol-LCP for `u16`, `u32`, `[u8; 3]`, `u64`, and any other `Symbol`. Measured on a Zen 5 host this lifts the LCP function from ~200 ms scalar to **4–29 ms** across widths (7× on `u64` up to 45× on `u8` for a 1 M-symbol long-LCP microbenchmark).
 

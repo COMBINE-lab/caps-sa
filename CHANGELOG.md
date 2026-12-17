@@ -18,6 +18,16 @@ Release notes for the [`caps-sa`](https://crates.io/crates/caps-sa) crate.
 
 ### Changed
 
+- Add `phase1_memoization` for the final merges of task-local external
+  phase-1 sorts. Without this opt-in, `lcp_memoization` still affects only
+  phase 4. Packed groups share a table that allocates on first insertion.
+  The activation threshold still applies only to phase 4.
+- Reserve space for run boundaries before external phase 1 workers take
+  bucket locks, even with memoization disabled. The initial requests
+  share a 256 MiB budget. The vectors can still grow as needed.
+- Use masked AVX-512BW loads for short tails in external phase 1 sorts
+  and pivot searches, independently of memoization. Phase 4 keeps its
+  existing comparison routine.
 - Eligible packed-prefix builds resolve most phase-1 comparisons from one
   segment-bounded key, use exact key-derived LCPs between runs, and invoke the
   full comparator only inside equal-key groups. On the complete 6.56-billion-

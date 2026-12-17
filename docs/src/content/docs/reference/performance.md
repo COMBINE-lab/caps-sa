@@ -37,6 +37,9 @@ seconds. All 359,616,038 emitted positions matched the reference.
 
 ## Optional packed-prefix phase-1 seed
 
+The measurements below predate task-local phase 1 memoization. Geometric
+memoization in these comparisons applied only to phase 4.
+
 The opt-in packed-prefix seed was measured against the released v0.7.0
 baseline on the same complete fixture, with one warm-up followed by three
 interleaved measured runs. Values below are medians:
@@ -50,8 +53,7 @@ interleaved measured runs. Values below are medians:
 
 The seed reduces phase 1 by 75.1% and improves the memoized ruSTAR
 configuration by 21.4%. Memoization changes phase 4 by 19.25% without the seed
-and 19.23% with it, confirming that the policies compose rather than competing
-for the same work. Every run emitted 6,176,694,310 positions with ordered hash
+and 19.23% with it. Every run emitted 6,176,694,310 positions with ordered hash
 `e81c8f9881e322148741a23c92ae2000`.
 
 Peak RSS increased by 366–376 MiB (about 4.1%), matching the bounded
@@ -65,9 +67,8 @@ matched all 359,616,038 reference positions exactly.
 
 ## Geometric memoization
 
-The table above has geometric memoization enabled on both sides; do not add its
-isolated percentage to the 35.4% release improvement. Its separate direct A/B
-on the complete fixture measured:
+The following separate phase 4 comparison used the complete fixture.
+Its isolated percentage cannot be added to the 35.4% release improvement.
 
 | Policy | Wall | User CPU | Peak RSS |
 | --- | ---: | ---: | ---: |
@@ -103,7 +104,7 @@ On that historical GRCh38 input (32 threads, AMD EPYC 9575F), caps-sa was
 
 ## The LCP kernel
 
-Suffix comparison is the hot loop, and its cost is dominated by computing the longest common prefix of two suffixes. caps-sa selects one SIMD LCP backend per build — **AVX-512BW hybrid → AVX2 → NEON → scalar** — and threads it through the merge as a function pointer, so there is no per-comparison feature-detection overhead.
+Suffix comparison is the hot loop, and its cost is dominated by computing the longest common prefix of two suffixes. CaPS-SA selects the LCP routine outside the comparison loop (AVX-512BW hybrid → AVX2 → NEON → scalar). On AVX-512BW CPUs, only external phase 1 uses masked loads for short tails. This choice is independent of memoization.
 
 A single byte-level SIMD compare serves every symbol width through a byte-view dispatch. On a Zen 5 host, a 1 M-symbol long-LCP microbenchmark drops from **~200 ms scalar to 4–29 ms SIMD**:
 
